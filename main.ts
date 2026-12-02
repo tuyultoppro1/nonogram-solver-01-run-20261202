@@ -32,8 +32,8 @@ const EMPTY = 2;
 const CAP = 1e12;
 // Branch over whole-line placements when the line has at most this many.
 const PLACEMENT_BRANCH_MAX = 96;
-// How deep probing is applied (100 = every node reached in practice).
-const PROBE_MAX_DEPTH = 100;
+// How deep probing is applied. Deep nodes probe little: probing there is
+const PROBE_MAX_DEPTH = 2;
 // Only probe when the most constrained line has at most this many
 // placements (probing a wide-open line proves almost nothing).
 const PROBE_TOTAL_MAX = 1e9;
@@ -576,12 +576,21 @@ class Solver {
       }
       if (st !== 'stuck') return false;
       if (depth <= PROBE_MAX_DEPTH && probePasses < 16) {
+        const unkBefore = this.totalUnk;
         probePasses++;
         this.probeTrials = 0;
         const pr = this.probePass(grid, depth);
         if (pr === 'solved') return true;
         if (pr === 'abort' || pr === 'contradiction') return false;
-        if (pr === 'changed') continue;
+        if (pr === 'changed') {
+          // Stop probing when a pass barely moves: its cost is no longer
+          // repaid, and the remaining work is better spent on search.
+          // (Collapsing puzzles reduce by hundreds per pass, so they keep
+          // going; stalling ones stop after a pass or two.)
+          const reduced = unkBefore - this.totalUnk;
+          if (reduced < Math.max(5, unkBefore * 0.005)) break;
+          continue;
+        }
       }
       break;
     }
@@ -726,10 +735,13 @@ for (const id of ids) {
   const puzzle = parsePuzzle(readFileSync(join(I, id, 'puzzle.txt'), 'utf8'));
   const solver = new Solver(puzzle);
   // Work budgets scale with puzzle size (deterministic, no clock), with
-  // a cap so the four large puzzles cannot eat the whole 60 s wall: the
-  // search there is a long shot, and the small ones must finish first.
+  // caps so an unsolvable puzzle cannot eat the whole 60 s wall: the
+  // four 60-70-cell puzzles do not solve even at millions of work units,
+  // and a mid-size puzzle that solves does so within ~75k work units
+  // (practice i005: 74,763), so the caps keep the total wall near 20 s
+  // on one core with ample headroom for a slower server sandbox.
   const cells = puzzle.width * puzzle.height;
-  const workBudget = Math.min(60000 + 120 * cells, 150000);
+  const workBudget = cells > 2500 ? 80000 : Math.min(60000 + 120 * cells, 120000);
   const nodeBudget = 20000 + 8 * cells;
   let grid: Int8Array;
   let solved = false;
